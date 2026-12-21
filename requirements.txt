@@ -1,0 +1,7 @@
+ctranslate2>=4.4.0
+faster-whisper>=1.1.0
+sentencepiece>=0.2.0
+huggingface-hub>=0.24.0
+numpy>=1.26.0
+PySide6>=6.7.0
+PyAudioWPatch>=0.2.12.6; sys_platform == "win32"
