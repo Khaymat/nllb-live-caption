@@ -258,7 +258,6 @@ WHISPER_SOURCE_LANGUAGES: list[tuple[str, str]] = [
     ("yue", "Cantonese (粵語)"),
     ("jw", "Javanese (Basa Jawa)"),
     ("su", "Sundanese (Basa Sunda)"),
-    # Additional Whisper languages
     ("af", "Afrikaans"),
     ("am", "Amharic"),
     ("as", "Assamese"),

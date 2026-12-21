@@ -19,7 +19,6 @@ def default_cpu_threads() -> int:
 class AppConfig:
     """Persistent user settings for NLLB-200 Live Caption."""
 
-    # Language & model settings
     source_lang: str = "auto"
     source_nllb_fallback: str = "eng_Latn"
     target_lang: str = "ind_Latn"
@@ -27,20 +26,17 @@ class AppConfig:
     nllb_repo_id: str = "mijuanlo/nllb-200-distilled-600M-ct2-int8"
     nllb_local_path: str = ""
 
-    # Audio & VAD settings
     audio_device_id: str = "default_loopback"
     energy_threshold: float = 0.010
     silence_duration_sec: float = 0.45
     min_speech_sec: float = 0.55
     max_chunk_sec: float = 4.0
 
-    # CPU / inference settings
     cpu_threads: int = 0
     whisper_beam_size: int = 1
     nllb_beam_size: int = 2
     max_queue_size: int = 2
 
-    # Overlay settings
     overlay_visible: bool = True
     overlay_locked: bool = False
     overlay_x: int = -1

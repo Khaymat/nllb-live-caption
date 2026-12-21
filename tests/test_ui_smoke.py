@@ -24,7 +24,6 @@ def test_ui_smoke_and_config_persistence(tmp_path: Path) -> None:
     initial = AppConfig(target_lang="ind_Latn", font_size=26, bg_opacity=68, overlay_locked=False)
     save_config(initial, cfg_path)
 
-    # Corrupt unknown key tolerance
     reloaded = load_config(cfg_path)
     assert reloaded.target_lang == "ind_Latn"
     assert reloaded.font_size == 26
@@ -33,26 +32,22 @@ def test_ui_smoke_and_config_persistence(tmp_path: Path) -> None:
     win.show()
     app.processEvents()
 
-    # Overlay visibility toggle
     win.set_overlay_visible(False)
     assert not win.overlay.isVisible()
     win.set_overlay_visible(True)
     assert win.overlay.isVisible()
 
-    # Lock / unlock click-through mode
     win.set_overlay_locked(True)
     assert win.overlay.is_locked is True
     win.set_overlay_locked(False)
     assert win.overlay.is_locked is False
 
-    # Push caption & update appearance live
     win.overlay.push_caption("Hello world", "Halo dunia")
     assert "Halo dunia" in win.overlay.current_text()
     win.font_size_slider.setValue(30)
     win.opacity_slider.setValue(80)
     app.processEvents()
 
-    # Persist and reload updated config
     win.close()
     app.processEvents()
 

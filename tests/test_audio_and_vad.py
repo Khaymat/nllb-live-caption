@@ -42,7 +42,6 @@ def test_resample_44100_stereo_and_6ch() -> None:
     out_6ch = resample_to_16k_mono(six_ch, src_rate=48000, channels=6)
     assert abs(out_6ch.size - 8000) <= 5
 
-    # 16 kHz mono passthrough
     mono_16k = _sine_wave(440.0, 0.25, 16000, amp=0.2)
     out_16k = resample_to_16k_mono(mono_16k, src_rate=16000, channels=1)
     assert out_16k.size == mono_16k.size
@@ -57,9 +56,9 @@ def test_vad_preroll_and_silence_commit() -> None:
         max_chunk_sec=4.0,
         pre_roll_sec=0.25,
     )
-    silence = np.zeros(16000, dtype=np.float32)  # 1.0s silence
+    silence = np.zeros(16000, dtype=np.float32)
     speech = _sine_wave(300.0, 0.8, 16000, amp=0.2)
-    tail_silence = np.zeros(8000, dtype=np.float32)  # 0.5s silence
+    tail_silence = np.zeros(8000, dtype=np.float32)
 
     assert vad.push(silence, now=0.0) == []
     assert vad.push(speech, now=1.0) == []
@@ -115,9 +114,7 @@ def test_vad_check_timeout_flushes_wasapi_silence() -> None:
     )
     speech = _sine_wave(350.0, 0.8, 16000, amp=0.25)
     assert vad.push(speech, now=10.0) == []
-    # Not timed out yet
     assert vad.check_timeout(now=10.2) is None
-    # Flush after silence timeout
     flushed = vad.check_timeout(now=10.5)
     assert flushed is not None
     assert flushed.size >= int(0.8 * 16000)

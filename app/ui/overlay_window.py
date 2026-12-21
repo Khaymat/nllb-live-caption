@@ -11,7 +11,6 @@ from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QMouseEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QGraphicsDropShadowEffect,
-    QHBoxLayout,
     QLabel,
     QSizeGrip,
     QVBoxLayout,
@@ -82,20 +81,21 @@ class CaptionOverlayWindow(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 8, 14, 8)
+        root.setContentsMargins(14, 6, 14, 8)
         root.setSpacing(4)
 
         self._drag_bar = QLabel(
-            "Live Caption NLLB-200  •  Geser atau ubah ukuran  •  Kunci untuk tembus klik"
+            "Geser atau ubah ukuran  ·  Kunci untuk tembus klik"
         )
         self._drag_bar.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._drag_bar.setStyleSheet(
-            "background-color: rgba(15, 23, 42, 185);"
-            "color: #93C5FD;"
+            "background-color: rgba(20, 20, 22, 225);"
+            "color: #E4E4E7;"
+            "border: 1px solid rgba(244, 244, 245, 70);"
             "font-size: 11px;"
-            "font-weight: 600;"
-            "border-radius: 6px;"
-            "padding: 3px 10px;"
+            "font-weight: 500;"
+            "border-radius: 4px;"
+            "padding: 2px 10px;"
         )
         root.addWidget(self._drag_bar, 0, Qt.AlignmentFlag.AlignHCenter)
 
@@ -113,14 +113,10 @@ class CaptionOverlayWindow(QWidget):
 
         root.addWidget(self._caption_label, 1)
 
-        bottom_row = QHBoxLayout()
-        bottom_row.setContentsMargins(0, 0, 0, 0)
-        bottom_row.addStretch(1)
         self._size_grip = QSizeGrip(self)
-        self._size_grip.setFixedSize(16, 16)
+        self._size_grip.setFixedSize(14, 14)
         self._size_grip.setStyleSheet("background: transparent;")
-        bottom_row.addWidget(self._size_grip, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
-        root.addLayout(bottom_row)
+        self._size_grip.raise_()
 
     def _apply_window_flags(self, locked: bool) -> None:
         was_visible = self.isVisible()
@@ -228,15 +224,15 @@ class CaptionOverlayWindow(QWidget):
         if not self._entries:
             if not self._locked:
                 self._caption_label.setText(
-                    "<div style='color:#94A3B8; font-size:14px; font-weight:500;'>"
-                    "Area subtitle siap • Klik <b>Mulai Live Caption</b> atau <b>Preview</b>"
+                    "<div style='color:#D4D4D8; font-size:14px; font-weight:500;'>"
+                    "Area subtitle siap. Klik <b>Mulai Live Caption</b> atau <b>Preview</b>."
                     "</div>"
                 )
             else:
                 self._caption_label.setText("")
             return
 
-        src_size = max(11, int(round(self._cfg.font_size * 0.62)))
+        src_size = max(10, int(round(self._cfg.font_size * 0.56)))
         tgt_size = self._cfg.font_size
         src_color = html.escape(self._cfg.source_text_color)
         tgt_color = html.escape(self._cfg.text_color)
@@ -247,13 +243,13 @@ class CaptionOverlayWindow(QWidget):
             if self._cfg.show_original and src and src != tgt:
                 part += (
                     f"<div style='color:{src_color}; font-size:{src_size}px; "
-                    f"font-weight:500; margin-bottom:2px;'>{html.escape(src)}</div>"
+                    f"font-weight:500; margin-bottom:1px;'>{html.escape(src)}</div>"
                 )
             part += (
                 f"<div style='color:{tgt_color}; font-size:{tgt_size}px; "
-                f"font-weight:700; line-height:1.25;'>{html.escape(tgt)}</div>"
+                f"font-weight:700; line-height:1.15;'>{html.escape(tgt)}</div>"
             )
-            blocks.append(f"<div style='margin-top:4px;'>{part}</div>")
+            blocks.append(f"<div style='margin-top:2px;'>{part}</div>")
 
         self._caption_label.setText("".join(blocks))
 
@@ -267,15 +263,15 @@ class CaptionOverlayWindow(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = QRectF(self.rect()).adjusted(2.0, 2.0, -2.0, -2.0)
         path = QPainterPath()
-        path.addRoundedRect(rect, 14.0, 14.0)
+        path.addRoundedRect(rect, 8.0, 8.0)
 
         alpha = int(round((self._cfg.bg_opacity / 100.0) * 255.0))
         if not self._entries and not self._locked:
-            alpha = max(alpha, 110)
-        painter.fillPath(path, QColor(10, 15, 28, alpha))
+            alpha = max(alpha, 125)
+        painter.fillPath(path, QColor(11, 11, 12, alpha))
 
         if not self._locked:
-            pen = QPen(QColor(56, 189, 248, 175), 1.5, Qt.PenStyle.DashLine)
+            pen = QPen(QColor(244, 244, 245, 140), 1.25, Qt.PenStyle.DashLine)
             painter.setPen(pen)
             painter.drawPath(path)
 
@@ -305,6 +301,8 @@ class CaptionOverlayWindow(QWidget):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
+        self._size_grip.move(self.width() - self._size_grip.width() - 4, self.height() - self._size_grip.height() - 4)
+        self._size_grip.raise_()
         if not self._locked:
             geo = self.geometry()
             self.geometry_changed.emit(geo.x(), geo.y(), geo.width(), geo.height())

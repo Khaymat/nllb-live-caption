@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap, QTextCursor
+from PySide6.QtGui import QAction, QColor, QIcon, QKeyEvent, QPainter, QPen, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -27,8 +26,10 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
+    QStackedWidget,
     QSystemTrayIcon,
     QTabWidget,
     QTextBrowser,
@@ -59,35 +60,45 @@ WHISPER_MODEL_OPTIONS: list[tuple[str, str]] = [
 
 TEXT_COLOR_OPTIONS: list[tuple[str, str]] = [
     ("#FFFFFF", "Putih (#FFFFFF)"),
+    ("#E4E4E7", "Abu Terang (#E4E4E7)"),
     ("#FDE047", "Kuning (#FDE047)"),
     ("#67E8F9", "Cyan (#67E8F9)"),
-    ("#86EFAC", "Hijau Muda (#86EFAC)"),
 ]
 
 
 def _make_app_icon() -> QIcon:
-    """Create a crisp programmatic icon so no external asset files are required."""
+    """Create a monochrome CC keycap icon without external asset files."""
     size = 64
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    painter.setBrush(QColor("#0F172A"))
-    painter.setPen(QColor("#38BDF8"))
-    painter.drawRoundedRect(4, 4, size - 8, size - 8, 14, 14)
+    painter.setBrush(QColor("#0B0B0C"))
+    pen = QPen(QColor("#FAFAFA"))
+    pen.setWidth(2)
+    painter.setPen(pen)
+    painter.drawRoundedRect(4, 4, size - 8, size - 8, 10, 10)
 
     font = painter.font()
     font.setBold(True)
-    font.setPointSize(20)
+    font.setPixelSize(26)
     painter.setFont(font)
-    painter.setPen(QColor("#38BDF8"))
+    painter.setPen(QColor("#FAFAFA"))
     painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, "CC")
     painter.end()
     return QIcon(pixmap)
 
 
+def _make_hairline() -> QFrame:
+    line = QFrame()
+    line.setObjectName("Hairline")
+    line.setFrameShape(QFrame.Shape.HLine)
+    line.setFrameShadow(QFrame.Shadow.Plain)
+    return line
+
+
 class PipelineBridge(QObject):
-    """Marshals background worker callbacks cleanly onto the Qt GUI thread."""
+    """Marshals background worker callbacks onto the Qt GUI thread."""
 
     caption_received = Signal(object)
     status_changed = Signal(str)
@@ -100,7 +111,7 @@ class PipelineBridge(QObject):
 
 
 class MainWindow(QMainWindow):
-    """Primary desktop control panel paired with a floating CaptionOverlayWindow."""
+    """Desktop control panel paired with a floating CaptionOverlayWindow."""
 
     def __init__(
         self,
@@ -116,8 +127,8 @@ class MainWindow(QMainWindow):
         self._syncing_controls = False
 
         self.setWindowTitle("NLLB-200 Live Caption")
-        self.resize(900, 720)
-        self.setMinimumSize(780, 620)
+        self.resize(940, 720)
+        self.setMinimumSize(820, 640)
         self._app_icon = _make_app_icon()
         self.setWindowIcon(self._app_icon)
 
@@ -138,6 +149,7 @@ class MainWindow(QMainWindow):
         self._build_tray()
         self._connect_signals()
         self._load_config_into_ui()
+        self._update_transcript_actions()
         self.refresh_audio_devices()
 
         if self.cfg.overlay_visible:
@@ -149,122 +161,171 @@ class MainWindow(QMainWindow):
         central = QWidget()
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setContentsMargins(16, 16, 16, 16)
-        root.setSpacing(12)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        # Header
-        header = QHBoxLayout()
+        header_wrap = QWidget()
+        header_layout = QHBoxLayout(header_wrap)
+        header_layout.setContentsMargins(18, 14, 18, 12)
+        header_layout.setSpacing(14)
+
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(10)
+        icon_lbl = QLabel()
+        icon_lbl.setPixmap(self._app_icon.pixmap(30, 30))
+        icon_lbl.setFixedSize(30, 30)
+        icon_lbl.setStyleSheet("background: transparent;")
+        brand_row.addWidget(icon_lbl)
+
         title_col = QVBoxLayout()
-        title_col.setSpacing(2)
+        title_col.setSpacing(1)
         title_lbl = QLabel("NLLB-200 Live Caption")
         title_lbl.setObjectName("AppTitle")
+        spec_lbl = QLabel("Faster-Whisper · NLLB-200 INT8")
+        spec_lbl.setObjectName("EngineSpec")
         title_col.addWidget(title_lbl)
-
-        badge_row = QHBoxLayout()
-        badge = QLabel("nllb-200-distilled-600M • INT8 CPU")
-        badge.setObjectName("SubtitleBadge")
-        badge_row.addWidget(badge)
-        badge_row.addStretch(1)
-        title_col.addLayout(badge_row)
-        header.addLayout(title_col, 1)
+        title_col.addWidget(spec_lbl)
+        brand_row.addLayout(title_col)
+        header_layout.addLayout(brand_row, 1)
 
         right_col = QVBoxLayout()
         right_col.setSpacing(6)
+        status_row = QHBoxLayout()
+        status_row.setSpacing(6)
+        status_row.addStretch(1)
+        self.status_dot = QLabel()
+        self.status_dot.setObjectName("StatusDot")
+        self.status_dot.setProperty("state", "idle")
         self.status_pill = QLabel("Siap")
-        self.status_pill.setObjectName("StatusPill")
-        self.status_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        right_col.addWidget(self.status_pill)
+        self.status_pill.setObjectName("StatusText")
+        status_row.addWidget(self.status_dot)
+        status_row.addWidget(self.status_pill)
+        right_col.addLayout(status_row)
 
         vu_row = QHBoxLayout()
+        vu_row.setSpacing(8)
+        vu_row.addStretch(1)
         vu_lbl = QLabel("Audio")
-        vu_lbl.setStyleSheet("color: #94A3B8; font-size: 11px;")
+        vu_lbl.setObjectName("HintText")
         self.vu_meter = QProgressBar()
         self.vu_meter.setObjectName("VuMeter")
         self.vu_meter.setRange(0, 100)
         self.vu_meter.setValue(0)
         self.vu_meter.setTextVisible(False)
-        self.vu_meter.setFixedWidth(180)
+        self.vu_meter.setFixedWidth(160)
         vu_row.addWidget(vu_lbl)
         vu_row.addWidget(self.vu_meter)
         right_col.addLayout(vu_row)
-        header.addLayout(right_col)
-        root.addLayout(header)
+        header_layout.addLayout(right_col)
+        root.addWidget(header_wrap)
 
-        # Primary Action Bar
-        action_bar = QHBoxLayout()
+        self.error_banner = QFrame()
+        self.error_banner.setObjectName("ErrorBanner")
+        err_layout = QHBoxLayout(self.error_banner)
+        err_layout.setContentsMargins(12, 8, 10, 8)
+        err_layout.setSpacing(10)
+        self.error_banner_label = QLabel("")
+        self.error_banner_label.setObjectName("ErrorText")
+        self.error_banner_label.setWordWrap(True)
+        self.error_dismiss_btn = QPushButton("Tutup")
+        self.error_dismiss_btn.setObjectName("ErrorDismissBtn")
+        self.error_dismiss_btn.setFixedWidth(68)
+        err_layout.addWidget(self.error_banner_label, 1)
+        err_layout.addWidget(self.error_dismiss_btn)
+        self.error_banner.setVisible(False)
+
+        banner_wrap = QWidget()
+        banner_wrap_layout = QVBoxLayout(banner_wrap)
+        banner_wrap_layout.setContentsMargins(18, 0, 18, 10)
+        banner_wrap_layout.setSpacing(0)
+        banner_wrap_layout.addWidget(self.error_banner)
+        self._error_banner_wrap = banner_wrap
+        self._error_banner_wrap.setVisible(False)
+        root.addWidget(self._error_banner_wrap)
+
+        action_wrap = QWidget()
+        action_bar = QHBoxLayout(action_wrap)
+        action_bar.setContentsMargins(18, 0, 18, 14)
         action_bar.setSpacing(8)
-        self.start_btn = QPushButton("▶  Mulai Live Caption")
+        self.start_btn = QPushButton("Mulai Live Caption")
         self.start_btn.setObjectName("StartBtn")
         self.start_btn.setProperty("running", "false")
-        action_bar.addWidget(self.start_btn, 2)
+        self.start_btn.setMinimumWidth(168)
+        action_bar.addWidget(self.start_btn)
 
         self.overlay_toggle_btn = QPushButton("Sembunyikan Overlay")
         self.overlay_toggle_btn.setObjectName("ToggleBtn")
         self.overlay_toggle_btn.setCheckable(True)
-        action_bar.addWidget(self.overlay_toggle_btn, 1)
+        self.overlay_toggle_btn.setMinimumWidth(176)
+        action_bar.addWidget(self.overlay_toggle_btn)
 
-        self.lock_toggle_btn = QPushButton("Kunci Overlay (Tembus Klik)")
+        self.lock_toggle_btn = QPushButton("Kunci Overlay")
         self.lock_toggle_btn.setObjectName("ToggleBtn")
         self.lock_toggle_btn.setCheckable(True)
-        action_bar.addWidget(self.lock_toggle_btn, 1)
+        self.lock_toggle_btn.setMinimumWidth(148)
+        action_bar.addWidget(self.lock_toggle_btn)
 
-        self.wav_test_btn = QPushButton("Uji File .wav")
+        action_bar.addStretch(1)
+
+        self.wav_test_btn = QPushButton("Uji .wav")
         action_bar.addWidget(self.wav_test_btn)
 
         self.tray_btn = QPushButton("Ke Tray")
         action_bar.addWidget(self.tray_btn)
-        root.addLayout(action_bar)
+        root.addWidget(action_wrap)
 
-        # Language & Device Selector Card
-        selector_card = QFrame()
-        selector_card.setObjectName("Card")
-        grid = QGridLayout(selector_card)
-        grid.setContentsMargins(14, 12, 14, 12)
-        grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(8)
+        signal_strip = QFrame()
+        signal_strip.setObjectName("SignalStrip")
+        strip_layout = QHBoxLayout(signal_strip)
+        strip_layout.setContentsMargins(18, 12, 18, 12)
+        strip_layout.setSpacing(14)
 
-        lbl_src = QLabel("BAHASA SUMBER (AUDIO)")
-        lbl_src.setObjectName("SectionLabel")
+        src_col = QVBoxLayout()
+        src_col.setSpacing(5)
+        lbl_src = QLabel("Bahasa sumber")
+        lbl_src.setObjectName("FieldLabel")
         self.source_lang_combo = QComboBox()
         for code, label in WHISPER_SOURCE_LANGUAGES:
             self.source_lang_combo.addItem(f"{label} [{code}]", code)
+        src_col.addWidget(lbl_src)
+        src_col.addWidget(self.source_lang_combo)
+        strip_layout.addLayout(src_col, 2)
 
-        lbl_tgt = QLabel("BAHASA TARGET (NLLB-200)")
-        lbl_tgt.setObjectName("SectionLabel")
+        tgt_col = QVBoxLayout()
+        tgt_col.setSpacing(5)
+        lbl_tgt = QLabel("Bahasa target")
+        lbl_tgt.setObjectName("FieldLabel")
         self.target_lang_combo = self._create_nllb_combo()
+        tgt_col.addWidget(lbl_tgt)
+        tgt_col.addWidget(self.target_lang_combo)
+        strip_layout.addLayout(tgt_col, 2)
 
-        lbl_dev = QLabel("PERANGKAT AUDIO (WASAPI LOOPBACK)")
-        lbl_dev.setObjectName("SectionLabel")
+        dev_col = QVBoxLayout()
+        dev_col.setSpacing(5)
+        lbl_dev = QLabel("Perangkat audio")
+        lbl_dev.setObjectName("FieldLabel")
         dev_row = QHBoxLayout()
         dev_row.setSpacing(6)
         self.audio_device_combo = QComboBox()
-        self.refresh_dev_btn = QPushButton("Refresh")
-        self.refresh_dev_btn.setFixedWidth(84)
+        self.refresh_dev_btn = QPushButton("Muat Ulang")
+        self.refresh_dev_btn.setMinimumWidth(98)
         dev_row.addWidget(self.audio_device_combo, 1)
         dev_row.addWidget(self.refresh_dev_btn)
+        dev_col.addWidget(lbl_dev)
+        dev_col.addLayout(dev_row)
+        strip_layout.addLayout(dev_col, 4)
+        root.addWidget(signal_strip)
 
-        lbl_model = QLabel("MODEL WHISPER (SPEECH-TO-TEXT CPU)")
-        lbl_model.setObjectName("SectionLabel")
-        self.whisper_model_combo = QComboBox()
-        for key, desc in WHISPER_MODEL_OPTIONS:
-            self.whisper_model_combo.addItem(desc, key)
-
-        grid.addWidget(lbl_src, 0, 0)
-        grid.addWidget(lbl_tgt, 0, 1)
-        grid.addWidget(self.source_lang_combo, 1, 0)
-        grid.addWidget(self.target_lang_combo, 1, 1)
-        grid.addWidget(lbl_dev, 2, 0)
-        grid.addWidget(lbl_model, 2, 1)
-        grid.addLayout(dev_row, 3, 0)
-        grid.addWidget(self.whisper_model_combo, 3, 1)
-        root.addWidget(selector_card)
-
-        # Tabs
+        tabs_wrap = QWidget()
+        tabs_layout = QVBoxLayout(tabs_wrap)
+        tabs_layout.setContentsMargins(18, 4, 18, 16)
+        tabs_layout.setSpacing(0)
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_transcript_tab(), "Transkrip & Uji NLLB")
-        self.tabs.addTab(self._build_overlay_tab(), "Tampilan Overlay")
-        self.tabs.addTab(self._build_performance_tab(), "Performa CPU & Model")
-        root.addWidget(self.tabs, 1)
+        self.tabs.addTab(self._build_transcript_tab(), "Transkrip")
+        self.tabs.addTab(self._build_overlay_tab(), "Overlay")
+        self.tabs.addTab(self._build_performance_tab(), "Performa && Model")
+        tabs_layout.addWidget(self.tabs, 1)
+        root.addWidget(tabs_wrap, 1)
 
     def _create_nllb_combo(self) -> QComboBox:
         combo = QComboBox()
@@ -282,206 +343,255 @@ class MainWindow(QMainWindow):
     def _build_transcript_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(10)
+        layout.setContentsMargins(0, 14, 0, 0)
+        layout.setSpacing(12)
+
+        self.transcript_stack = QStackedWidget()
+
+        empty_panel = QFrame()
+        empty_panel.setObjectName("EmptyStatePanel")
+        empty_layout = QVBoxLayout(empty_panel)
+        empty_layout.setContentsMargins(24, 24, 24, 24)
+        empty_layout.setSpacing(6)
+        empty_layout.addStretch(1)
+        empty_title = QLabel("Belum ada transkrip")
+        empty_title.setObjectName("EmptyTitle")
+        empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_body = QLabel(
+            "Putar audio sistem lalu klik Mulai Live Caption, atau uji langsung dengan file .wav."
+        )
+        empty_body.setObjectName("EmptyBody")
+        empty_body.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_body.setWordWrap(True)
+        empty_layout.addWidget(empty_title)
+        empty_layout.addWidget(empty_body)
+        empty_layout.addStretch(1)
 
         self.transcript_view = QTextBrowser()
         self.transcript_view.setOpenExternalLinks(False)
-        self.transcript_view.setPlaceholderText(
-            "Transkrip dan terjemahan live akan muncul di sini saat streaming berjalan..."
-        )
-        layout.addWidget(self.transcript_view, 1)
+
+        self.transcript_stack.addWidget(empty_panel)
+        self.transcript_stack.addWidget(self.transcript_view)
+        layout.addWidget(self.transcript_stack, 1)
 
         btn_row = QHBoxLayout()
-        self.copy_btn = QPushButton("Salin Transkrip")
+        btn_row.setSpacing(8)
+        self.transcript_count_label = QLabel("0 baris")
+        self.transcript_count_label.setObjectName("MetaText")
+        self.copy_btn = QPushButton("Salin")
         self.save_srt_btn = QPushButton("Simpan .srt")
         self.save_txt_btn = QPushButton("Simpan .txt")
         self.clear_btn = QPushButton("Bersihkan")
+        btn_row.addWidget(self.transcript_count_label)
+        btn_row.addStretch(1)
         btn_row.addWidget(self.copy_btn)
         btn_row.addWidget(self.save_srt_btn)
         btn_row.addWidget(self.save_txt_btn)
-        btn_row.addStretch(1)
         btn_row.addWidget(self.clear_btn)
         layout.addLayout(btn_row)
 
-        # Quick NLLB-200 Test Card
-        test_card = QFrame()
-        test_card.setObjectName("Card")
-        t_layout = QVBoxLayout(test_card)
-        t_layout.setContentsMargins(12, 10, 12, 10)
-        t_layout.setSpacing(8)
+        layout.addWidget(_make_hairline())
 
-        t_header = QLabel("TES CEPAT NLLB-200 DISTILLED 600M (TANPA AUDIO)")
-        t_header.setObjectName("SectionLabel")
-        t_layout.addWidget(t_header)
+        t_header = QLabel("Uji terjemahan teks")
+        t_header.setObjectName("GroupTitle")
+        layout.addWidget(t_header)
 
         input_row = QHBoxLayout()
+        input_row.setSpacing(8)
         self.quick_src_combo = self._create_nllb_combo()
-        self.quick_src_combo.setFixedWidth(250)
+        self.quick_src_combo.setFixedWidth(220)
         self.quick_input = QLineEdit()
-        self.quick_input.setPlaceholderText("Ketik kalimat untuk diuji, mis: Hello everyone, welcome back!")
-        self.quick_run_btn = QPushButton("Terjemahkan & Tampilkan di Overlay")
+        self.quick_input.setPlaceholderText("Ketik kalimat uji, misalnya: Hello everyone, welcome back")
+        self.quick_run_btn = QPushButton("Terjemahkan")
         self.quick_run_btn.setObjectName("AccentBtn")
         input_row.addWidget(self.quick_src_combo)
         input_row.addWidget(self.quick_input, 1)
         input_row.addWidget(self.quick_run_btn)
-        t_layout.addLayout(input_row)
+        layout.addLayout(input_row)
 
-        self.quick_result_label = QLabel("Hasil tes cepat akan muncul di sini dan langsung tampil di overlay.")
+        self.quick_result_label = QLabel(
+            "Hasil terjemahan tampil di sini dan dikirim ke overlay."
+        )
+        self.quick_result_label.setObjectName("QuickResult")
         self.quick_result_label.setWordWrap(True)
-        self.quick_result_label.setStyleSheet("color: #CBD5E1; background: transparent;")
-        t_layout.addWidget(self.quick_result_label)
-
-        layout.addWidget(test_card)
+        layout.addWidget(self.quick_result_label)
         return tab
 
     def _build_overlay_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(14)
+        layout.setContentsMargins(0, 18, 0, 0)
+        layout.setSpacing(16)
 
         form = QFormLayout()
-        form.setSpacing(12)
+        form.setHorizontalSpacing(24)
+        form.setVerticalSpacing(14)
 
-        # Font size
         font_row = QHBoxLayout()
+        font_row.setSpacing(12)
         self.font_size_slider = QSlider(Qt.Orientation.Horizontal)
         self.font_size_slider.setRange(14, 48)
         self.font_size_val = QLabel("24 px")
-        self.font_size_val.setFixedWidth(56)
+        self.font_size_val.setObjectName("MonoValue")
+        self.font_size_val.setFixedWidth(60)
+        self.font_size_val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         font_row.addWidget(self.font_size_slider, 1)
         font_row.addWidget(self.font_size_val)
-        form.addRow("Ukuran Font:", font_row)
+        form.addRow("Ukuran font", font_row)
 
-        # Background opacity
         op_row = QHBoxLayout()
+        op_row.setSpacing(12)
         self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
         self.opacity_slider.setRange(0, 95)
         self.opacity_val = QLabel("72%")
-        self.opacity_val.setFixedWidth(56)
+        self.opacity_val.setObjectName("MonoValue")
+        self.opacity_val.setFixedWidth(60)
+        self.opacity_val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         op_row.addWidget(self.opacity_slider, 1)
         op_row.addWidget(self.opacity_val)
-        form.addRow("Opasitas Latar:", op_row)
+        form.addRow("Opasitas latar", op_row)
 
-        # Text color
         self.text_color_combo = QComboBox()
         for hex_color, label in TEXT_COLOR_OPTIONS:
             self.text_color_combo.addItem(label, hex_color)
-        form.addRow("Warna Teks Terjemahan:", self.text_color_combo)
+        form.addRow("Warna teks terjemahan", self.text_color_combo)
 
-        # Max lines
         self.max_lines_spin = QSpinBox()
         self.max_lines_spin.setRange(1, 4)
-        form.addRow("Jumlah Baris Maks:", self.max_lines_spin)
+        form.addRow("Jumlah baris maks", self.max_lines_spin)
 
-        # Show original
         self.show_original_check = QCheckBox("Tampilkan teks bahasa asli di atas terjemahan")
         form.addRow("", self.show_original_check)
 
-        # Auto clear
         self.auto_clear_spin = QDoubleSpinBox()
         self.auto_clear_spin.setRange(0.0, 20.0)
         self.auto_clear_spin.setSingleStep(1.0)
-        self.auto_clear_spin.setSuffix(" detik (0 = tidak hilang)")
-        form.addRow("Auto-Hilang Saat Hening:", self.auto_clear_spin)
+        self.auto_clear_spin.setSuffix(" detik (0 = tetap tampil)")
+        form.addRow("Hapus otomatis saat hening", self.auto_clear_spin)
 
         layout.addLayout(form)
+        layout.addWidget(_make_hairline())
 
         preview_row = QHBoxLayout()
-        self.preview_overlay_btn = QPushButton("Preview Teks di Overlay")
+        preview_row.setSpacing(8)
+        self.preview_overlay_btn = QPushButton("Tampilkan Preview")
         self.preview_overlay_btn.setObjectName("AccentBtn")
-        self.reset_pos_btn = QPushButton("Reset Posisi Overlay")
+        self.reset_pos_btn = QPushButton("Reset Posisi")
         preview_row.addWidget(self.preview_overlay_btn)
         preview_row.addWidget(self.reset_pos_btn)
         preview_row.addStretch(1)
         layout.addLayout(preview_row)
 
         hint = QLabel(
-            "Tips: Saat overlay tidak dikunci, geser ke posisi nyaman di atas video atau ubah ukurannya dari sudut kanan bawah. "
-            "Setelah pas, klik 'Kunci Overlay (Tembus Klik)' agar klik mouse tetap menembus ke YouTube / Twitch / Netflix."
+            "Saat tidak dikunci, geser overlay ke posisi yang nyaman atau ubah ukurannya dari "
+            "sudut kanan bawah. Klik Kunci Overlay agar klik mouse menembus ke pemutar video."
         )
+        hint.setObjectName("HintText")
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: #94A3B8; background: transparent;")
         layout.addWidget(hint)
         layout.addStretch(1)
         return tab
 
     def _build_performance_tab(self) -> QWidget:
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(14)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
-        form = QFormLayout()
-        form.setSpacing(12)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 14, 10, 8)
+        layout.setSpacing(10)
 
-        # CPU threads
+        model_title = QLabel("Model & CPU")
+        model_title.setObjectName("GroupTitle")
+        layout.addWidget(model_title)
+
+        model_form = QFormLayout()
+        model_form.setHorizontalSpacing(20)
+        model_form.setVerticalSpacing(8)
+
+        self.whisper_model_combo = QComboBox()
+        for key, desc in WHISPER_MODEL_OPTIONS:
+            self.whisper_model_combo.addItem(desc, key)
+        model_form.addRow("Model Whisper", self.whisper_model_combo)
+
         cpu_count = max(1, os.cpu_count() or 4)
         th_row = QHBoxLayout()
+        th_row.setSpacing(12)
         self.cpu_threads_slider = QSlider(Qt.Orientation.Horizontal)
         self.cpu_threads_slider.setRange(1, cpu_count)
         self.cpu_threads_val = QLabel("2 thread")
-        self.cpu_threads_val.setFixedWidth(74)
+        self.cpu_threads_val.setObjectName("MonoValue")
+        self.cpu_threads_val.setFixedWidth(78)
+        self.cpu_threads_val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         th_row.addWidget(self.cpu_threads_slider, 1)
         th_row.addWidget(self.cpu_threads_val)
-        form.addRow(f"Thread CPU (maks {cpu_count}):", th_row)
+        model_form.addRow(f"Thread CPU (maks {cpu_count})", th_row)
 
-        # NLLB beam size
         self.nllb_beam_combo = QComboBox()
         self.nllb_beam_combo.addItem("1 - Tercepat (Greedy)", 1)
         self.nllb_beam_combo.addItem("2 - Seimbang (Rekomendasi CPU)", 2)
         self.nllb_beam_combo.addItem("3 - Lebih akurat", 3)
         self.nllb_beam_combo.addItem("4 - Paling akurat (lebih lambat)", 4)
-        form.addRow("Beam Size NLLB-200:", self.nllb_beam_combo)
+        model_form.addRow("Beam size NLLB-200", self.nllb_beam_combo)
 
-        # Silence duration
+        self.nllb_repo_edit = QLineEdit()
+        self.nllb_repo_edit.setPlaceholderText("mijuanlo/nllb-200-distilled-600M-ct2-int8")
+        model_form.addRow("Repo HuggingFace", self.nllb_repo_edit)
+
+        local_row = QHBoxLayout()
+        local_row.setSpacing(8)
+        self.nllb_local_edit = QLineEdit()
+        self.nllb_local_edit.setPlaceholderText("Opsional: folder model NLLB-200 CT2 INT8 lokal")
+        self.browse_local_btn = QPushButton("Pilih...")
+        local_row.addWidget(self.nllb_local_edit, 1)
+        local_row.addWidget(self.browse_local_btn)
+        model_form.addRow("Folder model lokal", local_row)
+
+        layout.addLayout(model_form)
+        layout.addWidget(_make_hairline())
+
+        vad_title = QLabel("Deteksi suara (VAD)")
+        vad_title.setObjectName("GroupTitle")
+        layout.addWidget(vad_title)
+
+        vad_form = QFormLayout()
+        vad_form.setHorizontalSpacing(20)
+        vad_form.setVerticalSpacing(8)
+
         self.silence_spin = QDoubleSpinBox()
         self.silence_spin.setRange(0.25, 1.50)
         self.silence_spin.setSingleStep(0.05)
         self.silence_spin.setSuffix(" detik")
-        form.addRow("Jeda Hening Potong Kalimat:", self.silence_spin)
+        vad_form.addRow("Jeda hening", self.silence_spin)
 
-        # Max chunk
         self.max_chunk_spin = QDoubleSpinBox()
         self.max_chunk_spin.setRange(2.0, 8.0)
         self.max_chunk_spin.setSingleStep(0.5)
         self.max_chunk_spin.setSuffix(" detik")
-        form.addRow("Durasi Maks Potongan:", self.max_chunk_spin)
+        vad_form.addRow("Durasi maks potongan", self.max_chunk_spin)
 
-        # Energy threshold
         self.energy_spin = QDoubleSpinBox()
         self.energy_spin.setDecimals(3)
         self.energy_spin.setRange(0.003, 0.040)
         self.energy_spin.setSingleStep(0.001)
-        form.addRow("Sensitivitas Audio (RMS):", self.energy_spin)
+        vad_form.addRow("Sensitivitas audio (RMS)", self.energy_spin)
 
-        # NLLB Repo ID
-        self.nllb_repo_edit = QLineEdit()
-        self.nllb_repo_edit.setPlaceholderText("mijuanlo/nllb-200-distilled-600M-ct2-int8")
-        form.addRow("Repo HuggingFace NLLB-200:", self.nllb_repo_edit)
-
-        # Local path override
-        local_row = QHBoxLayout()
-        self.nllb_local_edit = QLineEdit()
-        self.nllb_local_edit.setPlaceholderText("(Opsional) Folder model NLLB-200 CT2 INT8 lokal...")
-        self.browse_local_btn = QPushButton("Browse...")
-        local_row.addWidget(self.nllb_local_edit, 1)
-        local_row.addWidget(self.browse_local_btn)
-        form.addRow("Folder Model Lokal:", local_row)
-
-        layout.addLayout(form)
+        layout.addLayout(vad_form)
 
         note = QLabel(
-            "Catatan CPU: Perubahan bahasa, beam size, jeda hening, durasi maks, dan sensitivitas audio "
-            "berlaku langsung saat live. Perubahan model Whisper, thread CPU, atau repo NLLB berlaku "
-            "saat menekan Hentikan lalu Mulai kembali."
+            "Perubahan bahasa, beam size, dan parameter VAD berlaku langsung saat live. "
+            "Perubahan model Whisper, thread CPU, atau sumber model NLLB berlaku setelah "
+            "Hentikan lalu Mulai kembali."
         )
+        note.setObjectName("HintText")
         note.setWordWrap(True)
-        note.setStyleSheet("color: #94A3B8; background: transparent;")
         layout.addWidget(note)
         layout.addStretch(1)
-        return tab
+
+        scroll.setWidget(content)
+        return scroll
 
     def _build_tray(self) -> None:
         self.tray_icon = QSystemTrayIcon(self._app_icon, self)
@@ -507,22 +617,20 @@ class MainWindow(QMainWindow):
             self.tray_icon.show()
 
     def _connect_signals(self) -> None:
-        # Actions
         self.start_btn.clicked.connect(self.toggle_live_caption)
         self.overlay_toggle_btn.clicked.connect(self._on_overlay_toggle_clicked)
         self.lock_toggle_btn.clicked.connect(self._on_lock_toggle_clicked)
         self.wav_test_btn.clicked.connect(self._on_wav_test_clicked)
         self.tray_btn.clicked.connect(self._hide_to_tray)
         self.refresh_dev_btn.clicked.connect(self.refresh_audio_devices)
+        self.error_dismiss_btn.clicked.connect(self._hide_error_banner)
 
-        # Config selectors
         self.source_lang_combo.currentIndexChanged.connect(self._on_settings_changed)
         self.target_lang_combo.currentIndexChanged.connect(self._on_settings_changed)
         self.target_lang_combo.lineEdit().editingFinished.connect(self._on_target_lang_edited)
         self.audio_device_combo.currentIndexChanged.connect(self._on_settings_changed)
         self.whisper_model_combo.currentIndexChanged.connect(self._on_settings_changed)
 
-        # Transcript & quick test
         self.copy_btn.clicked.connect(self._copy_transcript)
         self.save_srt_btn.clicked.connect(self._save_srt)
         self.save_txt_btn.clicked.connect(self._save_txt)
@@ -530,7 +638,6 @@ class MainWindow(QMainWindow):
         self.quick_run_btn.clicked.connect(self._run_quick_test)
         self.quick_input.returnPressed.connect(self._run_quick_test)
 
-        # Overlay tab
         self.font_size_slider.valueChanged.connect(self._on_overlay_settings_changed)
         self.opacity_slider.valueChanged.connect(self._on_overlay_settings_changed)
         self.text_color_combo.currentIndexChanged.connect(self._on_overlay_settings_changed)
@@ -540,7 +647,6 @@ class MainWindow(QMainWindow):
         self.preview_overlay_btn.clicked.connect(self._preview_overlay)
         self.reset_pos_btn.clicked.connect(self._reset_overlay_position)
 
-        # Performance tab
         self.cpu_threads_slider.valueChanged.connect(self._on_settings_changed)
         self.nllb_beam_combo.currentIndexChanged.connect(self._on_settings_changed)
         self.silence_spin.valueChanged.connect(self._on_settings_changed)
@@ -550,7 +656,6 @@ class MainWindow(QMainWindow):
         self.nllb_local_edit.editingFinished.connect(self._on_settings_changed)
         self.browse_local_btn.clicked.connect(self._browse_local_model)
 
-        # Tray
         self.tray_show_action.triggered.connect(self._restore_from_tray)
         self.tray_start_action.triggered.connect(self.toggle_live_caption)
         self.tray_overlay_action.triggered.connect(lambda: self.set_overlay_visible(not self.cfg.overlay_visible))
@@ -558,7 +663,6 @@ class MainWindow(QMainWindow):
         self.tray_quit_action.triggered.connect(self.close)
         self.tray_icon.activated.connect(self._on_tray_activated)
 
-        # Pipeline bridge
         self.bridge.caption_received.connect(self._on_caption_event)
         self.bridge.status_changed.connect(self._on_status_changed)
         self.bridge.level_changed.connect(self._on_level_changed)
@@ -567,6 +671,31 @@ class MainWindow(QMainWindow):
         self.bridge.pipeline_finished.connect(self._on_pipeline_finished)
         self.bridge.quick_test_done.connect(self._on_quick_test_done)
         self.bridge.quick_test_error.connect(self._on_quick_test_error)
+
+    def _set_status(self, text: str, state: str = "idle") -> None:
+        self.status_pill.setText(text)
+        self.status_dot.setProperty("state", state)
+        self.status_dot.style().unpolish(self.status_dot)
+        self.status_dot.style().polish(self.status_dot)
+
+    def _show_error_banner(self, message: str) -> None:
+        self.error_banner_label.setText(message)
+        self.error_banner.setVisible(True)
+        self._error_banner_wrap.setVisible(True)
+
+    def _hide_error_banner(self) -> None:
+        self.error_banner.setVisible(False)
+        self._error_banner_wrap.setVisible(False)
+        self.error_banner_label.setText("")
+
+    def _update_transcript_actions(self) -> None:
+        has_events = bool(self._events)
+        self.transcript_stack.setCurrentIndex(1 if has_events else 0)
+        self.transcript_count_label.setText(f"{len(self._events)} baris")
+        self.copy_btn.setEnabled(has_events)
+        self.save_srt_btn.setEnabled(has_events)
+        self.save_txt_btn.setEnabled(has_events)
+        self.clear_btn.setEnabled(has_events)
 
     def _select_combo_by_data(self, combo: QComboBox, value: str) -> None:
         idx = combo.findData(value)
@@ -610,7 +739,7 @@ class MainWindow(QMainWindow):
         )
         self.lock_toggle_btn.setChecked(self.cfg.overlay_locked)
         self.lock_toggle_btn.setText(
-            "Buka Kunci Overlay" if self.cfg.overlay_locked else "Kunci Overlay (Tembus Klik)"
+            "Buka Kunci Overlay" if self.cfg.overlay_locked else "Kunci Overlay"
         )
 
     def _resolve_nllb_combo_code(self, combo: QComboBox, fallback: str) -> str:
@@ -694,7 +823,7 @@ class MainWindow(QMainWindow):
             devices = list_audio_devices()
             if not devices:
                 self.audio_device_combo.addItem(
-                    "WASAPI tidak tersedia di OS ini (gunakan 'Uji File .wav')",
+                    "WASAPI tidak tersedia di OS ini (gunakan Uji .wav)",
                     "default_loopback",
                 )
                 return
@@ -707,25 +836,26 @@ class MainWindow(QMainWindow):
 
     def _set_running_ui(self, running: bool) -> None:
         self.start_btn.setProperty("running", "true" if running else "false")
-        self.start_btn.setText("■  Hentikan Live Caption" if running else "▶  Mulai Live Caption")
+        self.start_btn.setText("Hentikan Live Caption" if running else "Mulai Live Caption")
         self.start_btn.style().unpolish(self.start_btn)
         self.start_btn.style().polish(self.start_btn)
         self.wav_test_btn.setEnabled(not running)
 
     def toggle_live_caption(self) -> None:
         if self.pipeline.is_running:
-            self.status_pill.setText("Menghentikan...")
+            self._set_status("Menghentikan...", "loading")
             self.pipeline.stop()
             self._set_running_ui(False)
-            self.status_pill.setText("Siap")
+            self._set_status("Siap", "idle")
             return
 
+        self._hide_error_banner()
         self._collect_config_from_ui()
         save_config(self.cfg, self.config_path)
         if not self.cfg.overlay_visible:
             self.set_overlay_visible(True)
         self._set_running_ui(True)
-        self.status_pill.setText("Memulai...")
+        self._set_status("Memulai...", "loading")
         self.pipeline.start_live(self.cfg)
 
     def _on_wav_test_clicked(self) -> None:
@@ -737,12 +867,13 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
+        self._hide_error_banner()
         self._collect_config_from_ui()
         save_config(self.cfg, self.config_path)
         if not self.cfg.overlay_visible:
             self.set_overlay_visible(True)
         self._set_running_ui(True)
-        self.status_pill.setText(f"Memuat file {Path(path).name}...")
+        self._set_status(f"Memuat file {Path(path).name}...", "loading")
         self.pipeline.start_wav_file(path, self.cfg, realtime=True)
 
     def set_overlay_visible(self, visible: bool) -> None:
@@ -785,6 +916,7 @@ class MainWindow(QMainWindow):
         text = self.quick_input.text().strip()
         if not text:
             return
+        self._hide_error_banner()
         self._collect_config_from_ui()
         src_code = self._resolve_nllb_combo_code(self.quick_src_combo, "eng_Latn")
         tgt_code = self.cfg.target_lang
@@ -792,6 +924,7 @@ class MainWindow(QMainWindow):
 
         self.quick_run_btn.setEnabled(False)
         self.quick_result_label.setText("Menjalankan NLLB-200 distilled 600M...")
+        self._set_status("Memuat NLLB-200...", "loading")
 
         def _worker() -> None:
             try:
@@ -827,9 +960,9 @@ class MainWindow(QMainWindow):
         self.quick_run_btn.setEnabled(True)
         cache_note = " (cache)" if cached else ""
         self.quick_result_label.setText(
-            f"[{get_nllb_label(src_code)} → {get_nllb_label(tgt_code)} • {elapsed_ms:.0f} ms{cache_note}]\n{tgt_text}"
+            f"[{get_nllb_label(src_code)} → {get_nllb_label(tgt_code)} · {elapsed_ms:.0f} ms{cache_note}]\n{tgt_text}"
         )
-        self.status_pill.setText(f"Siap • Tes NLLB {elapsed_ms:.0f}ms")
+        self._set_status(f"Siap · Tes NLLB {elapsed_ms:.0f}ms", "idle")
         if not self.cfg.overlay_visible:
             self.set_overlay_visible(True)
         self.overlay.push_caption(src_text, tgt_text)
@@ -837,19 +970,21 @@ class MainWindow(QMainWindow):
     def _on_quick_test_error(self, message: str) -> None:
         self.quick_run_btn.setEnabled(True)
         self.quick_result_label.setText(f"Gagal: {message}")
-        self.status_pill.setText("Error")
-        QMessageBox.warning(self, "Tes NLLB-200 Gagal", message)
+        self._set_status("Error", "error")
+        self._show_error_banner(f"Tes NLLB-200 gagal: {message}")
 
     def _on_caption_event(self, ev: CaptionEvent) -> None:
         self._events.append(ev)
+        self._update_transcript_actions()
         self.overlay.push_caption(ev.source_text, ev.translated_text)
 
         meta = f"[{ev.timestamp}] {ev.src_nllb} → {ev.tgt_nllb} (ASR {ev.asr_ms:.0f}ms | NLLB {ev.nllb_ms:.0f}ms)"
         block = (
-            f"<div style='margin-bottom:10px;'>"
-            f"<div style='color:#64748B; font-size:11px;'>{html.escape(meta)}</div>"
-            f"<div style='color:#94A3B8; font-size:12px;'>{html.escape(ev.source_text)}</div>"
-            f"<div style='color:#F8FAFC; font-size:14px; font-weight:600;'>{html.escape(ev.translated_text)}</div>"
+            f"<div style='margin-bottom:12px; padding-bottom:10px; border-bottom:1px solid #1E1E22;'>"
+            f"<div style='color:#94949C; font-family:Consolas, monospace; font-size:11px; margin-bottom:2px;'>"
+            f"{html.escape(meta)}</div>"
+            f"<div style='color:#A1A1AA; font-size:12px; margin-bottom:2px;'>{html.escape(ev.source_text)}</div>"
+            f"<div style='color:#F4F4F5; font-size:14px; font-weight:600;'>{html.escape(ev.translated_text)}</div>"
             f"</div>"
         )
         self.transcript_view.append(block)
@@ -858,28 +993,40 @@ class MainWindow(QMainWindow):
         self.transcript_view.setTextCursor(cursor)
 
     def _on_status_changed(self, text: str) -> None:
-        self.status_pill.setText(text)
+        lower = text.lower()
+        if "error" in lower or "gagal" in lower:
+            state = "error"
+        elif any(word in lower for word in ("memuat", "menyiapkan", "memulai", "menghentikan")):
+            state = "loading"
+        elif "live" in lower:
+            state = "live"
+        else:
+            state = "idle"
+        self._set_status(text, state)
 
     def _on_level_changed(self, rms: float) -> None:
         scaled = int(max(0, min(100, round(rms * 500.0))))
         self.vu_meter.setValue(scaled)
 
     def _on_latency_dropped(self, total_dropped: int) -> None:
-        self.status_pill.setText(f"Live • Antrean penuh, {total_dropped} segmen lama dilewati")
+        self._set_status(f"Live · Antrean penuh, {total_dropped} segmen dilewati", "live")
 
     def _on_pipeline_error(self, message: str) -> None:
         self._set_running_ui(False)
-        QMessageBox.warning(self, "Error Live Caption", message)
+        self._set_status("Error", "error")
+        self._show_error_banner(f"Live caption berhenti: {message}")
 
     def _on_pipeline_finished(self) -> None:
         self._set_running_ui(False)
         self.vu_meter.setValue(0)
+        if self.status_dot.property("state") == "live":
+            self._set_status("Siap", "idle")
 
     def _copy_transcript(self) -> None:
         text = export_to_txt(self._events, include_original=True)
         if text:
             QApplication.clipboard().setText(text)
-            self.status_pill.setText("Transkrip disalin ke clipboard.")
+            self._set_status("Transkrip disalin ke clipboard.", "idle")
 
     def _save_srt(self) -> None:
         if not self._events:
@@ -887,7 +1034,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(self, "Simpan Subtitle SRT", "live_caption.srt", "SubRip (*.srt)")
         if path:
             Path(path).write_text(export_to_srt(self._events, include_original=False), encoding="utf-8")
-            self.status_pill.setText(f"Disimpan: {Path(path).name}")
+            self._set_status(f"Disimpan: {Path(path).name}", "idle")
 
     def _save_txt(self) -> None:
         if not self._events:
@@ -895,12 +1042,13 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(self, "Simpan Transkrip TXT", "live_caption.txt", "Text (*.txt)")
         if path:
             Path(path).write_text(export_to_txt(self._events, include_original=True), encoding="utf-8")
-            self.status_pill.setText(f"Disimpan: {Path(path).name}")
+            self._set_status(f"Disimpan: {Path(path).name}", "idle")
 
     def _clear_transcript(self) -> None:
         self._events.clear()
         self.transcript_view.clear()
         self.overlay.clear_captions()
+        self._update_transcript_actions()
 
     def _hide_to_tray(self) -> None:
         if QSystemTrayIcon.isSystemTrayAvailable():
@@ -923,6 +1071,13 @@ class MainWindow(QMainWindow):
             QSystemTrayIcon.ActivationReason.DoubleClick,
         ):
             self._restore_from_tray()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if event.key() == Qt.Key.Key_Escape and self._error_banner_wrap.isVisible():
+            self._hide_error_banner()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self._quitting:

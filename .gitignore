@@ -6,3 +6,4 @@ settings.json
 models/
 *.wav
 .pytest_cache/
+app_icon.ico

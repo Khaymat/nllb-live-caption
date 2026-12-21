@@ -20,7 +20,6 @@ def test_nllb_real_model_vocab_and_translations() -> None:
     vocab = engine.vocab
     assert len(vocab) > 250000
 
-    # Verify all language codes exist in model vocab
     missing_nllb = [code for code in NLLB_LANGUAGES if code not in vocab]
     assert not missing_nllb, f"Codes missing from NLLB vocab: {missing_nllb}"
 
@@ -48,7 +47,6 @@ def test_nllb_real_model_vocab_and_translations() -> None:
     assert bypass.text == "Halo semuanya"
     assert bypass.elapsed_ms == 0.0
 
-    # LRU cache hit
     cached_res = engine.translate(samples[0][2], src_lang="eng_Latn", tgt_lang="ind_Latn", beam_size=2)
     assert cached_res.cached is True
     assert cached_res.elapsed_ms == 0.0
