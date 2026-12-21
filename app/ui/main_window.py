@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import html
 import os
-import threading
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, Signal
@@ -23,7 +22,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMenu,
-    QMessageBox,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -42,7 +40,6 @@ from app.config import AppConfig, DEFAULT_CONFIG_PATH, save_config
 from app.languages import (
     NLLB_LANGUAGES,
     WHISPER_SOURCE_LANGUAGES,
-    get_nllb_label,
     sorted_nllb_items,
 )
 from app.pipeline import CaptionEvent, LiveCaptionPipeline, export_to_srt, export_to_txt
@@ -106,8 +103,6 @@ class PipelineBridge(QObject):
     error_occurred = Signal(str)
     latency_dropped = Signal(int)
     pipeline_finished = Signal()
-    quick_test_done = Signal(str, str, str, str, float, bool)
-    quick_test_error = Signal(str)
 
 
 class MainWindow(QMainWindow):
@@ -267,9 +262,6 @@ class MainWindow(QMainWindow):
 
         action_bar.addStretch(1)
 
-        self.wav_test_btn = QPushButton("Uji .wav")
-        action_bar.addWidget(self.wav_test_btn)
-
         self.tray_btn = QPushButton("Ke Tray")
         action_bar.addWidget(self.tray_btn)
         root.addWidget(action_wrap)
@@ -358,7 +350,7 @@ class MainWindow(QMainWindow):
         empty_title.setObjectName("EmptyTitle")
         empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty_body = QLabel(
-            "Putar audio sistem lalu klik Mulai Live Caption, atau uji langsung dengan file .wav."
+            "Putar audio sistem lalu klik Mulai Live Caption."
         )
         empty_body.setObjectName("EmptyBody")
         empty_body.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -389,32 +381,6 @@ class MainWindow(QMainWindow):
         btn_row.addWidget(self.save_txt_btn)
         btn_row.addWidget(self.clear_btn)
         layout.addLayout(btn_row)
-
-        layout.addWidget(_make_hairline())
-
-        t_header = QLabel("Uji terjemahan teks")
-        t_header.setObjectName("GroupTitle")
-        layout.addWidget(t_header)
-
-        input_row = QHBoxLayout()
-        input_row.setSpacing(8)
-        self.quick_src_combo = self._create_nllb_combo()
-        self.quick_src_combo.setFixedWidth(220)
-        self.quick_input = QLineEdit()
-        self.quick_input.setPlaceholderText("Ketik kalimat uji, misalnya: Hello everyone, welcome back")
-        self.quick_run_btn = QPushButton("Terjemahkan")
-        self.quick_run_btn.setObjectName("AccentBtn")
-        input_row.addWidget(self.quick_src_combo)
-        input_row.addWidget(self.quick_input, 1)
-        input_row.addWidget(self.quick_run_btn)
-        layout.addLayout(input_row)
-
-        self.quick_result_label = QLabel(
-            "Hasil terjemahan tampil di sini dan dikirim ke overlay."
-        )
-        self.quick_result_label.setObjectName("QuickResult")
-        self.quick_result_label.setWordWrap(True)
-        layout.addWidget(self.quick_result_label)
         return tab
 
     def _build_overlay_tab(self) -> QWidget:
@@ -620,7 +586,6 @@ class MainWindow(QMainWindow):
         self.start_btn.clicked.connect(self.toggle_live_caption)
         self.overlay_toggle_btn.clicked.connect(self._on_overlay_toggle_clicked)
         self.lock_toggle_btn.clicked.connect(self._on_lock_toggle_clicked)
-        self.wav_test_btn.clicked.connect(self._on_wav_test_clicked)
         self.tray_btn.clicked.connect(self._hide_to_tray)
         self.refresh_dev_btn.clicked.connect(self.refresh_audio_devices)
         self.error_dismiss_btn.clicked.connect(self._hide_error_banner)
@@ -635,8 +600,6 @@ class MainWindow(QMainWindow):
         self.save_srt_btn.clicked.connect(self._save_srt)
         self.save_txt_btn.clicked.connect(self._save_txt)
         self.clear_btn.clicked.connect(self._clear_transcript)
-        self.quick_run_btn.clicked.connect(self._run_quick_test)
-        self.quick_input.returnPressed.connect(self._run_quick_test)
 
         self.font_size_slider.valueChanged.connect(self._on_overlay_settings_changed)
         self.opacity_slider.valueChanged.connect(self._on_overlay_settings_changed)
@@ -669,8 +632,6 @@ class MainWindow(QMainWindow):
         self.bridge.error_occurred.connect(self._on_pipeline_error)
         self.bridge.latency_dropped.connect(self._on_latency_dropped)
         self.bridge.pipeline_finished.connect(self._on_pipeline_finished)
-        self.bridge.quick_test_done.connect(self._on_quick_test_done)
-        self.bridge.quick_test_error.connect(self._on_quick_test_error)
 
     def _set_status(self, text: str, state: str = "idle") -> None:
         self.status_pill.setText(text)
@@ -707,7 +668,6 @@ class MainWindow(QMainWindow):
         try:
             self._select_combo_by_data(self.source_lang_combo, self.cfg.source_lang)
             self._select_combo_by_data(self.target_lang_combo, self.cfg.target_lang)
-            self._select_combo_by_data(self.quick_src_combo, "eng_Latn")
             self._select_combo_by_data(self.whisper_model_combo, self.cfg.whisper_model)
 
             self.font_size_slider.setValue(self.cfg.font_size)
@@ -823,7 +783,7 @@ class MainWindow(QMainWindow):
             devices = list_audio_devices()
             if not devices:
                 self.audio_device_combo.addItem(
-                    "WASAPI tidak tersedia di OS ini (gunakan Uji .wav)",
+                    "Perangkat audio WASAPI tidak terdeteksi",
                     "default_loopback",
                 )
                 return
@@ -839,7 +799,6 @@ class MainWindow(QMainWindow):
         self.start_btn.setText("Hentikan Live Caption" if running else "Mulai Live Caption")
         self.start_btn.style().unpolish(self.start_btn)
         self.start_btn.style().polish(self.start_btn)
-        self.wav_test_btn.setEnabled(not running)
 
     def toggle_live_caption(self) -> None:
         if self.pipeline.is_running:
@@ -857,24 +816,6 @@ class MainWindow(QMainWindow):
         self._set_running_ui(True)
         self._set_status("Memulai...", "loading")
         self.pipeline.start_live(self.cfg)
-
-    def _on_wav_test_clicked(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Pilih File Audio WAV untuk Pengujian",
-            "",
-            "WAV Audio (*.wav)",
-        )
-        if not path:
-            return
-        self._hide_error_banner()
-        self._collect_config_from_ui()
-        save_config(self.cfg, self.config_path)
-        if not self.cfg.overlay_visible:
-            self.set_overlay_visible(True)
-        self._set_running_ui(True)
-        self._set_status(f"Memuat file {Path(path).name}...", "loading")
-        self.pipeline.start_wav_file(path, self.cfg, realtime=True)
 
     def set_overlay_visible(self, visible: bool) -> None:
         self.cfg.overlay_visible = bool(visible)
@@ -911,67 +852,6 @@ class MainWindow(QMainWindow):
         if folder:
             self.nllb_local_edit.setText(folder)
             self._on_settings_changed()
-
-    def _run_quick_test(self) -> None:
-        text = self.quick_input.text().strip()
-        if not text:
-            return
-        self._hide_error_banner()
-        self._collect_config_from_ui()
-        src_code = self._resolve_nllb_combo_code(self.quick_src_combo, "eng_Latn")
-        tgt_code = self.cfg.target_lang
-        cfg_copy = self.cfg.copy()
-
-        self.quick_run_btn.setEnabled(False)
-        self.quick_result_label.setText("Menjalankan NLLB-200 distilled 600M...")
-        self._set_status("Memuat NLLB-200...", "loading")
-
-        def _worker() -> None:
-            try:
-                res = self.pipeline.translate_text_once(
-                    text=text,
-                    src_nllb=src_code,
-                    tgt_nllb=tgt_code,
-                    cfg=cfg_copy,
-                    status_callback=self.bridge.status_changed.emit,
-                )
-                self.bridge.quick_test_done.emit(
-                    text,
-                    res.text,
-                    res.src_lang,
-                    res.tgt_lang,
-                    res.elapsed_ms,
-                    res.cached,
-                )
-            except Exception as exc:
-                self.bridge.quick_test_error.emit(str(exc))
-
-        threading.Thread(target=_worker, name="QuickNllbTest", daemon=True).start()
-
-    def _on_quick_test_done(
-        self,
-        src_text: str,
-        tgt_text: str,
-        src_code: str,
-        tgt_code: str,
-        elapsed_ms: float,
-        cached: bool,
-    ) -> None:
-        self.quick_run_btn.setEnabled(True)
-        cache_note = " (cache)" if cached else ""
-        self.quick_result_label.setText(
-            f"[{get_nllb_label(src_code)} → {get_nllb_label(tgt_code)} · {elapsed_ms:.0f} ms{cache_note}]\n{tgt_text}"
-        )
-        self._set_status(f"Siap · Tes NLLB {elapsed_ms:.0f}ms", "idle")
-        if not self.cfg.overlay_visible:
-            self.set_overlay_visible(True)
-        self.overlay.push_caption(src_text, tgt_text)
-
-    def _on_quick_test_error(self, message: str) -> None:
-        self.quick_run_btn.setEnabled(True)
-        self.quick_result_label.setText(f"Gagal: {message}")
-        self._set_status("Error", "error")
-        self._show_error_banner(f"Tes NLLB-200 gagal: {message}")
 
     def _on_caption_event(self, ev: CaptionEvent) -> None:
         self._events.append(ev)

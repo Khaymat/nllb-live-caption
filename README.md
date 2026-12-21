@@ -36,7 +36,6 @@ Overlay Transparan Always-on-Top Click-Through (PySide6)
 - 202 bahasa target NLLB-200 (default `ind_Latn` / Bahasa Indonesia) dengan dropdown pencarian.
 - Auto-detect bahasa sumber Whisper atau kunci manual ke bahasa tertentu.
 - Overlay transparan *always-on-top*, bisa digeser/diubah ukuran, dan mendukung mode tembus klik (`WS_EX_TRANSPARENT`).
-- Tes cepat teks NLLB-200 tanpa audio dan mode uji file `.wav`.
 - Ekspor transkrip ke clipboard, `.srt`, atau `.txt`.
 - Ikon System Tray (`CC`) untuk menyembunyikan panel kontrol saat menonton.
 - *Hot-update* pengaturan bahasa, tampilan overlay, VAD, dan beam size saat live berjalan.
@@ -170,7 +169,7 @@ nllb-live-caption/
 │   ├── translator_engine.py  # Engine NLLB-200 600M INT8 CPU + cache LRU
 │   ├── pipeline.py           # Orkestrasi thread-safe + ekspor SRT/TXT
 │   └── ui/
-│       ├── main_window.py    # Panel kontrol, searchable combo, quick test, system tray
+│       ├── main_window.py    # Panel kontrol, searchable combo, system tray
 │       ├── overlay_window.py # Overlay transparan always-on-top click-through
 │       └── styles.py         # Stylesheet QSS tema gelap
 └── tests/

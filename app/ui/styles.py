@@ -152,12 +152,6 @@ QLabel#MonoValue, QLabel#MetaText {
     background: transparent;
 }
 
-QLabel#QuickResult {
-    font-size: 12px;
-    color: #D4D4D8;
-    background: transparent;
-}
-
 QPushButton {
     background-color: #161618;
     color: #E4E4E7;
